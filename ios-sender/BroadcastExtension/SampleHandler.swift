@@ -1,6 +1,7 @@
 import AudioToolbox
 import CoreMedia
 import Foundation
+import ImageIO
 import ReplayKit
 
 final class SampleHandler: RPBroadcastSampleHandler {
@@ -22,9 +23,10 @@ final class SampleHandler: RPBroadcastSampleHandler {
             codec: settings.codec,
             fps: settings.fps,
             bitrateMbps: settings.bitrateMbps
-        ) { [weak self] annexB, isKeyframe, timestampNs in
+        ) { [weak self] annexB, isKeyframe, timestampNs, rotationCode in
             guard let self else { return }
-            let flags: UInt32 = isKeyframe ? MirrorProtocol.VideoFlags.keyframe : 0
+            var flags: UInt32 = isKeyframe ? MirrorProtocol.VideoFlags.keyframe : 0
+            flags |= MirrorProtocol.VideoFlags.rotation(rotationCode)
             let pkt = MirrorProtocol.makeTimedPacket(
                 type: .video,
                 flags: flags,
@@ -65,10 +67,12 @@ final class SampleHandler: RPBroadcastSampleHandler {
             let h = UInt32(CVPixelBufferGetHeight(pixelBuffer))
             sendHelloIfNeeded(width: w, height: h)
             let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+            let rotCode = Self.rotationCode(from: sampleBuffer)
             encoder?.encode(
                 pixelBuffer: pixelBuffer,
                 presentationTime: pts,
-                captureTimestampNs: MirrorProtocol.nowNanoseconds()
+                captureTimestampNs: MirrorProtocol.nowNanoseconds(),
+                rotationCode: rotCode
             )
 
         case .audioApp:
@@ -79,6 +83,24 @@ final class SampleHandler: RPBroadcastSampleHandler {
 
         @unknown default:
             break
+        }
+    }
+
+    private static func rotationCode(from sampleBuffer: CMSampleBuffer) -> UInt32 {
+        guard let attachment = CMGetAttachment(
+            sampleBuffer,
+            key: RPVideoSampleOrientationKey as CFString,
+            attachmentModeOut: nil
+        ) as? NSNumber,
+              let orientation = CGImagePropertyOrientation(rawValue: attachment.uint32Value) else {
+            return 0
+        }
+        switch orientation {
+        case .up, .upMirrored: return 0
+        case .left, .leftMirrored: return 1     // 90° CW
+        case .down, .downMirrored: return 2     // 180°
+        case .right, .rightMirrored: return 3   // 270° CW
+        @unknown default: return 0
         }
     }
 

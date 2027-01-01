@@ -19,6 +19,11 @@ enum MirrorProtocol {
     enum VideoFlags {
         static let keyframe: UInt32 = 0x01
         static let configOnly: UInt32 = 0x02
+        static let rotationShift: UInt32 = 2
+        // 0 = 0°, 1 = 90° CW, 2 = 180°, 3 = 270° CW
+        static func rotation(_ code: UInt32) -> UInt32 {
+            (code & 0x03) << rotationShift
+        }
     }
 
     enum AudioFlags {

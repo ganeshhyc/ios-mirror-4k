@@ -29,6 +29,8 @@ enum class PacketType : uint8_t {
 enum VideoFlags : uint32_t {
     kVideoFlagKeyframe = 0x01,
     kVideoFlagConfigOnly = 0x02,
+    kVideoFlagRotationShift = 2,
+    kVideoFlagRotationMask = 0x03u << kVideoFlagRotationShift,  // 0=0°, 1=90° CW, 2=180°, 3=270° CW
 };
 
 enum AudioFlags : uint32_t {

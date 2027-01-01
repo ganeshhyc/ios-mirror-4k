@@ -36,6 +36,7 @@ struct SharedState {
     DXGI_FORMAT latest_format = DXGI_FORMAT_UNKNOWN;
     uint32_t latest_w = 0;
     uint32_t latest_h = 0;
+    int latest_auto_rot_deg = 0;
     uint64_t frame_seq = 0;
 
     double last_active_fps = 0.0;
@@ -45,6 +46,8 @@ struct SharedState {
     std::atomic<bool> request_keyframe{false};
     std::atomic<bool> show_hud{true};
     std::atomic<bool> has_new_frame{false};
+    std::atomic<int> manual_rot_mode{0};  // 0=Auto, 1=90°, 2=180°, 3=270°, 4=0° forced
+    std::atomic<bool> force_redraw{false};
 };
 
 class ReceiverApp {
@@ -128,6 +131,7 @@ public:
 
             ComPtr<ID3D11Texture2D> tex;
             uint32_t src_w = 0, src_h = 0;
+            int auto_rot = 0;
             uint64_t seq = 0;
             HudStats hud_copy;
             {
@@ -135,16 +139,28 @@ public:
                 tex = shared_.latest_tex;
                 src_w = shared_.latest_w;
                 src_h = shared_.latest_h;
+                auto_rot = shared_.latest_auto_rot_deg;
                 seq = shared_.frame_seq;
                 hud_copy = shared_.hud;
             }
 
+            const int rot_mode = shared_.manual_rot_mode.load();
+            int eff_rot = auto_rot;
+            bool is_manual = false;
+            if (rot_mode == 1) { eff_rot = 90; is_manual = true; }
+            else if (rot_mode == 2) { eff_rot = 180; is_manual = true; }
+            else if (rot_mode == 3) { eff_rot = 270; is_manual = true; }
+            else if (rot_mode == 4) { eff_rot = 0; is_manual = true; }
+            hud_copy.rotation_deg = eff_rot;
+            hud_copy.rotation_manual = is_manual;
+
             const uint64_t now = NowNs();
-            const bool need_draw = (seq != last_presented_seq) ||
+            const bool need_draw = shared_.force_redraw.exchange(false) ||
+                                   (seq != last_presented_seq) ||
                                    ((now - last_idle_draw_ns) >= 33'000'000ull);
             if (need_draw) {
                 const double ren_ms = renderer_.Render(
-                    tex.Get(), 0, src_w, src_h, hud_copy, shared_.show_hud.load());
+                    tex.Get(), 0, src_w, src_h, eff_rot, hud_copy, shared_.show_hud.load());
                 last_presented_seq = seq;
                 last_idle_draw_ns = now;
                 if (tex && seq > 0) {
@@ -298,6 +314,13 @@ private:
                 }
                 if (wp == 'K') {
                     shared_.request_keyframe.store(true);
+                    return 0;
+                }
+                if (wp == 'R') {
+                    // Cycle: Auto -> 90° -> 180° -> 270° -> 0° forced -> Auto
+                    const int next = (shared_.manual_rot_mode.load() + 1) % 5;
+                    shared_.manual_rot_mode.store(next);
+                    shared_.force_redraw.store(true);
                     return 0;
                 }
                 if (wp == VK_ESCAPE) {
@@ -478,6 +501,8 @@ private:
                 const uint8_t* frame_data = payload.data() + sizeof(uint64_t);
                 const size_t frame_size = payload.size() - sizeof(uint64_t);
                 const bool is_key = (hdr.flags & kVideoFlagKeyframe) != 0;
+                const uint32_t rot_code = (hdr.flags & kVideoFlagRotationMask) >> kVideoFlagRotationShift;
+                const int pkt_rot_deg = static_cast<int>(rot_code) * 90;
 
                 std::string dec_err;
                 decoder.DecodeFrame(
@@ -513,6 +538,7 @@ private:
                             shared_.latest_format = df.format;
                             shared_.latest_w = df.width;
                             shared_.latest_h = df.height;
+                            shared_.latest_auto_rot_deg = pkt_rot_deg;
                             shared_.frame_seq++;
                             shared_.hud.zero_copy = df.zero_copy;
                             shared_.hud.decode_ms = shared_.hud.decode_ms * 0.8 + df.decode_ms * 0.2;

@@ -42,6 +42,7 @@ Payload (20 bytes):
 Flags:
 - bit `0` (`0x01`): `KEYFRAME` (IDR frame; Annex-B VPS/SPS/PPS **must** be prepended to the payload)
 - bit `1` (`0x02`): `CONFIG_ONLY` (optional SPS/PPS/VPS without picture slice)
+- bits `2–3` (`0x0C`): `ROTATION` (`0` = `0°`, `1` = `90°` CW, `2` = `180°`, `3` = `270°` CW) — populated from iOS `RPVideoSampleOrientationKey` so the PC rotates on the GPU with zero extra latency.
 
 Payload:
 - `timestamp_ns` (`uint64`, 8 bytes) — capture/encode monotonic timestamp in nanoseconds

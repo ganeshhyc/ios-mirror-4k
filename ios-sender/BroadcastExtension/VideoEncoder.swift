@@ -3,7 +3,7 @@ import Foundation
 import VideoToolbox
 
 final class VideoEncoder {
-    typealias EncodedCallback = (_ annexB: Data, _ isKeyframe: Bool, _ timestampNs: UInt64) -> Void
+    typealias EncodedCallback = (_ annexB: Data, _ isKeyframe: Bool, _ timestampNs: UInt64, _ rotationCode: UInt32) -> Void
 
     private var session: VTCompressionSession?
     private let codec: MirrorProtocol.VideoCodec
@@ -31,7 +31,7 @@ final class VideoEncoder {
         forceNextKeyframe = true
     }
 
-    func encode(pixelBuffer: CVPixelBuffer, presentationTime: CMTime, captureTimestampNs: UInt64) {
+    func encode(pixelBuffer: CVPixelBuffer, presentationTime: CMTime, captureTimestampNs: UInt64, rotationCode: UInt32 = 0) {
         let w = Int32(CVPixelBufferGetWidth(pixelBuffer))
         let h = Int32(CVPixelBufferGetHeight(pixelBuffer))
         guard w > 0, h > 0 else { return }
@@ -49,7 +49,7 @@ final class VideoEncoder {
 
         var flags: VTEncodeInfoFlags = []
         // Pass monotonic capture ns through refcon box so receiver measures true latency.
-        let tsBox = Unmanaged.passRetained(TimestampBox(ns: captureTimestampNs)).toOpaque()
+        let tsBox = Unmanaged.passRetained(FrameMetaBox(ns: captureTimestampNs, rotationCode: rotationCode)).toOpaque()
         let status = VTCompressionSessionEncodeFrame(
             session,
             imageBuffer: pixelBuffer,
@@ -88,15 +88,18 @@ final class VideoEncoder {
         var newSession: VTCompressionSession?
         let callback: VTCompressionOutputCallback = { outputRefCon, sourceRefCon, status, _, sampleBuffer in
             let tsNs: UInt64
+            let rotCode: UInt32
             if let sourceRefCon {
-                let box = Unmanaged<TimestampBox>.fromOpaque(sourceRefCon).takeRetainedValue()
+                let box = Unmanaged<FrameMetaBox>.fromOpaque(sourceRefCon).takeRetainedValue()
                 tsNs = box.ns
+                rotCode = box.rotationCode
             } else {
                 tsNs = MirrorProtocol.nowNanoseconds()
+                rotCode = 0
             }
             guard status == noErr, let outputRefCon, let sampleBuffer else { return }
             let encoder = Unmanaged<VideoEncoder>.fromOpaque(outputRefCon).takeUnretainedValue()
-            encoder.handleOutput(sampleBuffer: sampleBuffer, timestampNs: tsNs)
+            encoder.handleOutput(sampleBuffer: sampleBuffer, timestampNs: tsNs, rotationCode: rotCode)
         }
 
         let status = VTCompressionSessionCreate(
@@ -137,7 +140,7 @@ final class VideoEncoder {
         forceNextKeyframe = true
     }
 
-    private func handleOutput(sampleBuffer: CMSampleBuffer, timestampNs: UInt64) {
+    private func handleOutput(sampleBuffer: CMSampleBuffer, timestampNs: UInt64, rotationCode: UInt32) {
         guard CMSampleBufferDataIsReady(sampleBuffer),
               let formatDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
               let blockBuf = CMSampleBufferGetDataBuffer(sampleBuffer) else {
@@ -176,7 +179,7 @@ final class VideoEncoder {
         }
 
         if !annexB.isEmpty {
-            onEncoded(annexB, isKeyframe, timestampNs)
+            onEncoded(annexB, isKeyframe, timestampNs, rotationCode)
         }
     }
 
@@ -231,7 +234,11 @@ final class VideoEncoder {
     }
 }
 
-private final class TimestampBox {
+private final class FrameMetaBox {
     let ns: UInt64
-    init(ns: UInt64) { self.ns = ns }
+    let rotationCode: UInt32
+    init(ns: UInt64, rotationCode: UInt32) {
+        self.ns = ns
+        self.rotationCode = rotationCode
+    }
 }

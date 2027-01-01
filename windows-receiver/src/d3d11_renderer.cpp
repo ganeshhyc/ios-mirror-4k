@@ -70,6 +70,7 @@ bool D3D11Renderer::Initialize(HWND hwnd, uint32_t width, uint32_t height, std::
 
     device_.As(&video_device_);
     context_.As(&video_context_);
+    context_.As(&video_context1_);
 
     if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d_factory_.GetAddressOf()))) {
         out_error = "D2D1CreateFactory failed";
@@ -120,6 +121,7 @@ void D3D11Renderer::Shutdown() {
 
     vp_.Reset();
     vp_enum_.Reset();
+    video_context1_.Reset();
     video_context_.Reset();
     video_device_.Reset();
     rtv_.Reset();
@@ -286,6 +288,7 @@ bool D3D11Renderer::EnsureVideoProcessor(uint32_t src_w, uint32_t src_h,
 
 double D3D11Renderer::Render(ID3D11Texture2D* video_tex, UINT subresource_index,
                              uint32_t src_width, uint32_t src_height,
+                             int rotation_deg,
                              const HudStats& stats, bool show_hud) {
     if (!swapchain_ || !rtv_) {
         return 0.0;
@@ -323,8 +326,22 @@ double D3D11Renderer::Render(ID3D11Texture2D* video_tex, UINT subresource_index,
                             video_tex, vp_enum_.Get(), &in_desc, &in_view))) {
                         RECT src_rect = { 0, 0, static_cast<LONG>(src_width), static_cast<LONG>(src_height) };
 
-                        // Aspect-ratio preserving fit rectangle inside backbuffer.
-                        const double src_aspect = static_cast<double>(src_width) / static_cast<double>(src_height);
+                        D3D11_VIDEO_PROCESSOR_ROTATION vp_rot = D3D11_VIDEO_PROCESSOR_ROTATION_IDENTITY;
+                        bool swap_dims = false;
+                        if (rotation_deg == 90) {
+                            vp_rot = D3D11_VIDEO_PROCESSOR_ROTATION_90;
+                            swap_dims = true;
+                        } else if (rotation_deg == 180) {
+                            vp_rot = D3D11_VIDEO_PROCESSOR_ROTATION_180;
+                        } else if (rotation_deg == 270) {
+                            vp_rot = D3D11_VIDEO_PROCESSOR_ROTATION_270;
+                            swap_dims = true;
+                        }
+
+                        // Aspect-ratio preserving fit rectangle inside backbuffer (accounting for GPU rotation).
+                        const double eff_w = static_cast<double>(swap_dims ? src_height : src_width);
+                        const double eff_h = static_cast<double>(swap_dims ? src_width : src_height);
+                        const double src_aspect = eff_w / eff_h;
                         const double dst_aspect = static_cast<double>(backbuffer_w_) / static_cast<double>(backbuffer_h_);
                         LONG dst_x = 0, dst_y = 0;
                         LONG dst_w = static_cast<LONG>(backbuffer_w_);
@@ -345,6 +362,10 @@ double D3D11Renderer::Render(ID3D11Texture2D* video_tex, UINT subresource_index,
                         video_context_->VideoProcessorSetStreamSourceRect(vp_.Get(), 0, TRUE, &src_rect);
                         video_context_->VideoProcessorSetStreamDestRect(vp_.Get(), 0, TRUE, &dst_rect);
                         video_context_->VideoProcessorSetStreamFrameFormat(vp_.Get(), 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
+                        if (video_context1_) {
+                            video_context1_->VideoProcessorSetStreamRotation(
+                                vp_.Get(), 0, vp_rot != D3D11_VIDEO_PROCESSOR_ROTATION_IDENTITY, vp_rot);
+                        }
 
                         D3D11_VIDEO_PROCESSOR_COLOR_SPACE in_cs{};
                         in_cs.Usage = 0;           // playback
@@ -391,7 +412,7 @@ void D3D11Renderer::DrawOverlay(const HudStats& stats, bool has_video, bool show
         const std::wstring sub = Utf8ToWide(
             stats.mode_label + "\n" +
             stats.status_text + "\n\n" +
-            "Hotkeys:  F11 Fullscreen   T Always-on-Top   H HUD   K Keyframe   Esc Quit");
+            "Hotkeys:  F11 Fullscreen   R Rotate   T Always-on-Top   H HUD   K Keyframe   Esc Quit");
         D2D1_RECT_F sub_rect = D2D1::RectF(60.0f, h * 0.49f, w - 60.0f, h * 0.72f);
         hud_font_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
         d2d_rt_->DrawText(sub.c_str(), static_cast<UINT32>(sub.size()),
@@ -404,7 +425,7 @@ void D3D11Renderer::DrawOverlay(const HudStats& stats, bool has_video, bool show
         std::snprintf(
             buf, sizeof(buf),
             "MODE     %s  [%s]\n"
-            "VIDEO    %ux%u  %s  (%s%s)\n"
+            "VIDEO    %ux%u  %s  (%s%s)  ROT %d%s\n"
             "FPS      %.1f   BITRATE  %.1f Mbps\n"
             "LATENCY  dec %.2f ms | ren %.2f ms | rtt %.2f ms\n"
             "FRAMES   %llu ok | %llu drop",
@@ -414,6 +435,8 @@ void D3D11Renderer::DrawOverlay(const HudStats& stats, bool has_video, bool show
             stats.codec_name.empty() ? "-" : stats.codec_name.c_str(),
             stats.hardware_decode ? "HW" : "SW",
             stats.zero_copy ? "/0-copy" : "",
+            stats.rotation_deg,
+            stats.rotation_manual ? "M" : "A",
             stats.fps, stats.bitrate_mbps,
             stats.decode_ms, stats.render_ms, stats.rtt_ms,
             static_cast<unsigned long long>(stats.frames_rendered),

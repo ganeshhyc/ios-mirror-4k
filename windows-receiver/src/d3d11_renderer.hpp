@@ -2,6 +2,7 @@
 
 #include <d2d1.h>
 #include <d3d11.h>
+#include <d3d11_1.h>
 #include <dwrite.h>
 #include <dxgi1_5.h>
 #include <wrl/client.h>
@@ -27,6 +28,8 @@ struct HudStats {
     double render_ms = 0.0;
     double rtt_ms = 0.0;
     double e2e_ms = 0.0;
+    int rotation_deg = 0;
+    bool rotation_manual = false;
     uint64_t frames_rendered = 0;
     uint64_t frames_dropped = 0;
 };
@@ -47,6 +50,7 @@ public:
     // Returns present duration in milliseconds.
     double Render(ID3D11Texture2D* video_tex, UINT subresource_index,
                   uint32_t src_width, uint32_t src_height,
+                  int rotation_deg,
                   const HudStats& stats, bool show_hud);
 
     ID3D11Device* Device() const { return device_.Get(); }
@@ -72,6 +76,7 @@ private:
 
     Microsoft::WRL::ComPtr<ID3D11VideoDevice> video_device_;
     Microsoft::WRL::ComPtr<ID3D11VideoContext> video_context_;
+    Microsoft::WRL::ComPtr<ID3D11VideoContext1> video_context1_;
     Microsoft::WRL::ComPtr<ID3D11VideoProcessorEnumerator> vp_enum_;
     Microsoft::WRL::ComPtr<ID3D11VideoProcessor> vp_;
     uint32_t vp_src_w_ = 0;
