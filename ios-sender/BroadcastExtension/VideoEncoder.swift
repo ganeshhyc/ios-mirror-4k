@@ -1,0 +1,237 @@
+import CoreMedia
+import Foundation
+import VideoToolbox
+
+final class VideoEncoder {
+    typealias EncodedCallback = (_ annexB: Data, _ isKeyframe: Bool, _ timestampNs: UInt64) -> Void
+
+    private var session: VTCompressionSession?
+    private let codec: MirrorProtocol.VideoCodec
+    private let fps: Int
+    private let bitrateBps: Int
+    private var width: Int32 = 0
+    private var height: Int32 = 0
+    private var forceNextKeyframe = true
+    private let onEncoded: EncodedCallback
+
+    private static let startCode = Data([0x00, 0x00, 0x00, 0x01])
+
+    init(codec: MirrorProtocol.VideoCodec, fps: Int, bitrateMbps: Int, onEncoded: @escaping EncodedCallback) {
+        self.codec = codec
+        self.fps = max(fps, 1)
+        self.bitrateBps = max(bitrateMbps, 2) * 1_000_000
+        self.onEncoded = onEncoded
+    }
+
+    deinit {
+        stop()
+    }
+
+    func requestKeyframe() {
+        forceNextKeyframe = true
+    }
+
+    func encode(pixelBuffer: CVPixelBuffer, presentationTime: CMTime, captureTimestampNs: UInt64) {
+        let w = Int32(CVPixelBufferGetWidth(pixelBuffer))
+        let h = Int32(CVPixelBufferGetHeight(pixelBuffer))
+        guard w > 0, h > 0 else { return }
+
+        if session == nil || w != width || h != height {
+            configureSession(width: w, height: h)
+        }
+        guard let session else { return }
+
+        var frameProps: CFDictionary?
+        if forceNextKeyframe {
+            forceNextKeyframe = false
+            frameProps = [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary
+        }
+
+        var flags: VTEncodeInfoFlags = []
+        // Pass monotonic capture ns through refcon box so receiver measures true latency.
+        let tsBox = Unmanaged.passRetained(TimestampBox(ns: captureTimestampNs)).toOpaque()
+        let status = VTCompressionSessionEncodeFrame(
+            session,
+            imageBuffer: pixelBuffer,
+            presentationTimeStamp: presentationTime,
+            duration: CMTime(value: 1, timescale: CMTimeScale(fps)),
+            frameProperties: frameProps,
+            sourceFrameRefcon: tsBox,
+            infoFlagsOut: &flags
+        )
+        if status != noErr {
+            Unmanaged<TimestampBox>.fromOpaque(tsBox).release()
+        }
+    }
+
+    func stop() {
+        if let session {
+            VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
+            VTCompressionSessionInvalidate(session)
+        }
+        session = nil
+        width = 0
+        height = 0
+    }
+
+    private func configureSession(width: Int32, height: Int32) {
+        stop()
+        self.width = width
+        self.height = height
+
+        let codecType: CMVideoCodecType = (codec == .hevc) ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264
+        let encoderSpec: [CFString: Any] = [
+            kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true,
+            kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: false,
+        ]
+
+        var newSession: VTCompressionSession?
+        let callback: VTCompressionOutputCallback = { outputRefCon, sourceRefCon, status, _, sampleBuffer in
+            let tsNs: UInt64
+            if let sourceRefCon {
+                let box = Unmanaged<TimestampBox>.fromOpaque(sourceRefCon).takeRetainedValue()
+                tsNs = box.ns
+            } else {
+                tsNs = MirrorProtocol.nowNanoseconds()
+            }
+            guard status == noErr, let outputRefCon, let sampleBuffer else { return }
+            let encoder = Unmanaged<VideoEncoder>.fromOpaque(outputRefCon).takeUnretainedValue()
+            encoder.handleOutput(sampleBuffer: sampleBuffer, timestampNs: tsNs)
+        }
+
+        let status = VTCompressionSessionCreate(
+            allocator: kCFAllocatorDefault,
+            width: width,
+            height: height,
+            codecType: codecType,
+            encoderSpecification: encoderSpec as CFDictionary,
+            imageBufferAttributes: nil,
+            compressedDataAllocator: nil,
+            outputCallback: callback,
+            refcon: Unmanaged.passUnretained(self).toOpaque(),
+            compressionSessionOut: &newSession
+        )
+        guard status == noErr, let s = newSession else { return }
+
+        // Ultra-low-latency tuning (critical for gaming / DouWan-class mirroring).
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, value: kCFBooleanTrue)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxFrameDelayCount, value: 1 as CFNumber)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: fps as CFNumber)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AverageBitRate, value: bitrateBps as CFNumber)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: 1.0 as CFNumber)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: fps as CFNumber)
+
+        // Cap instant burst bitrate to ~1.5x average so USB/Wi-Fi never spikes.
+        let bytesPerSec = Int((Double(bitrateBps) / 8.0) * 1.5)
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_DataRateLimits, value: [bytesPerSec, 1] as CFArray)
+
+        let profile: CFString = (codec == .hevc)
+            ? kVTProfileLevel_HEVC_Main_AutoLevel
+            : kVTProfileLevel_H264_High_AutoLevel
+        VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ProfileLevel, value: profile)
+
+        VTCompressionSessionPrepareToEncodeFrames(s)
+        session = s
+        forceNextKeyframe = true
+    }
+
+    private func handleOutput(sampleBuffer: CMSampleBuffer, timestampNs: UInt64) {
+        guard CMSampleBufferDataIsReady(sampleBuffer),
+              let formatDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
+              let blockBuf = CMSampleBufferGetDataBuffer(sampleBuffer) else {
+            return
+        }
+
+        let isKeyframe = Self.sampleIsKeyframe(sampleBuffer)
+        var annexB = Data()
+
+        // Always prepend VPS/SPS/PPS before every IDR keyframe for instant Windows decoding.
+        if isKeyframe {
+            appendParameterSets(from: formatDesc, to: &annexB)
+        }
+
+        // Convert length-prefixed AVCC/HVCC NAL units into Annex-B start codes.
+        var totalLength = 0
+        var dataPointer: UnsafeMutablePointer<Int8>?
+        guard CMBlockBufferGetDataPointer(blockBuf, atOffset: 0, lengthAtOffsetOut: nil,
+                                          totalLengthOut: &totalLength, dataPointerOut: &dataPointer) == kCMBlockBufferNoErr,
+              let base = dataPointer else {
+            return
+        }
+
+        let nalHeaderLen = 4
+        var offset = 0
+        while offset + nalHeaderLen <= totalLength {
+            var naluLenBE: UInt32 = 0
+            memcpy(&naluLenBE, base + offset, nalHeaderLen)
+            let naluLen = Int(UInt32(bigEndian: naluLenBE))
+            offset += nalHeaderLen
+            guard naluLen > 0, offset + naluLen <= totalLength else { break }
+            annexB.append(Self.startCode)
+            annexB.append(UnsafeBufferPointer(start: UnsafeRawPointer(base + offset).assumingMemoryBound(to: UInt8.self),
+                                              count: naluLen))
+            offset += naluLen
+        }
+
+        if !annexB.isEmpty {
+            onEncoded(annexB, isKeyframe, timestampNs)
+        }
+    }
+
+    private func appendParameterSets(from desc: CMFormatDescription, to data: inout Data) {
+        var count = 0
+        if codec == .hevc {
+            guard CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(
+                desc, parameterSetIndex: 0, parameterSetPointerOut: nil,
+                parameterSetSizeOut: nil, parameterSetCountOut: &count,
+                nalUnitHeaderLengthOut: nil
+            ) == noErr else { return }
+            for i in 0..<count {
+                var ptr: UnsafePointer<UInt8>?
+                var size = 0
+                if CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(
+                    desc, parameterSetIndex: i, parameterSetPointerOut: &ptr,
+                    parameterSetSizeOut: &size, parameterSetCountOut: nil,
+                    nalUnitHeaderLengthOut: nil
+                ) == noErr, let ptr, size > 0 {
+                    data.append(Self.startCode)
+                    data.append(ptr, count: size)
+                }
+            }
+        } else {
+            guard CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                desc, parameterSetIndex: 0, parameterSetPointerOut: nil,
+                parameterSetSizeOut: nil, parameterSetCountOut: &count,
+                nalUnitHeaderLengthOut: nil
+            ) == noErr else { return }
+            for i in 0..<count {
+                var ptr: UnsafePointer<UInt8>?
+                var size = 0
+                if CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                    desc, parameterSetIndex: i, parameterSetPointerOut: &ptr,
+                    parameterSetSizeOut: &size, parameterSetCountOut: nil,
+                    nalUnitHeaderLengthOut: nil
+                ) == noErr, let ptr, size > 0 {
+                    data.append(Self.startCode)
+                    data.append(ptr, count: size)
+                }
+            }
+        }
+    }
+
+    private static func sampleIsKeyframe(_ sampleBuffer: CMSampleBuffer) -> Bool {
+        guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[CFString: Any]],
+              let first = attachments.first else {
+            return true
+        }
+        let notSync = first[kCMSampleAttachmentKey_NotSync] as? Bool ?? false
+        return !notSync
+    }
+}
+
+private final class TimestampBox {
+    let ns: UInt64
+    init(ns: UInt64) { self.ns = ns }
+}

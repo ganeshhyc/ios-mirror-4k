@@ -1,0 +1,65 @@
+name: Build iOS Sender (.ipa)
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - "ios-sender/**"
+      - ".github/workflows/build-ios.yml"
+  workflow_dispatch:
+
+jobs:
+  build-unsigned-ipa:
+    runs-on: macos-15
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios-sender
+        run: xcodegen generate
+
+      - name: Build unsigned iOS app + ReplayKit extension
+        working-directory: ios-sender
+        run: |
+          xcodebuild \
+            -project IosMirror4K.xcodeproj \
+            -scheme IosMirrorApp \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            clean build
+
+      - name: Package unsigned IPA
+        working-directory: ios-sender
+        run: |
+          set -euo pipefail
+          APP_PATH="build/Build/Products/Release-iphoneos/IosMirrorApp.app"
+          test -d "$APP_PATH"
+          test -d "$APP_PATH/PlugIns/BroadcastExtension.appex"
+          rm -rf ipa_stage IosMirror4K-unsigned.ipa
+          mkdir -p ipa_stage/Payload
+          cp -R "$APP_PATH" ipa_stage/Payload/
+          cd ipa_stage
+          zip -qry ../IosMirror4K-unsigned.ipa Payload
+          cd ..
+          ls -lh IosMirror4K-unsigned.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: IosMirror4K-unsigned-ipa
+          path: ios-sender/IosMirror4K-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30

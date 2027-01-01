@@ -1,0 +1,15 @@
+# Windows build outputs
+windows-receiver/build/
+windows-receiver/build-*/
+*.obj
+*.pdb
+*.ilk
+*.log
+*.err
+
+# macOS / Xcode generated outputs
+ios-sender/*.xcodeproj/
+ios-sender/build/
+ios-sender/ipa_stage/
+ios-sender/*.ipa
+.DS_Store
