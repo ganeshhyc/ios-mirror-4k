@@ -22,6 +22,8 @@
     <string>$(CURRENT_PROJECT_VERSION)</string>
     <key>LSRequiresIPhoneOS</key>
     <true/>
+    <key>UIUserInterfaceStyle</key>
+    <string>Dark</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Allows streaming your screen over local Wi-Fi directly to the Windows receiver.</string>
     <key>UILaunchScreen</key>

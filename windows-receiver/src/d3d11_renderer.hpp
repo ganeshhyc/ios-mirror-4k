@@ -90,10 +90,19 @@ private:
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> hud_border_brush_;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> hud_text_brush_;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> hud_accent_brush_;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> hud_warn_brush_;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> hud_cyan_brush_;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> hud_dim_brush_;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> hud_card_brush_;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> hud_key_brush_;
     Microsoft::WRL::ComPtr<IDWriteFactory> dwrite_factory_;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> hud_font_;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> hud_label_font_;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> hud_badge_font_;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> title_font_;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> subtitle_font_;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> key_font_;
+    uint64_t anim_start_ns_ = 0;
 };
 
 }  // namespace mirror

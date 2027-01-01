@@ -12,6 +12,9 @@ final class VideoEncoder {
     private var width: Int32 = 0
     private var height: Int32 = 0
     private var forceNextKeyframe = true
+    private var needsSessionRebuild = false
+    private var lastEncodeTimeNs: UInt64 = 0
+    private let stateLock = NSLock()
     private let onEncoded: EncodedCallback
 
     private static let startCode = Data([0x00, 0x00, 0x00, 0x01])
@@ -28,7 +31,9 @@ final class VideoEncoder {
     }
 
     func requestKeyframe() {
+        stateLock.lock()
         forceNextKeyframe = true
+        stateLock.unlock()
     }
 
     func encode(pixelBuffer: CVPixelBuffer, presentationTime: CMTime, captureTimestampNs: UInt64, rotationCode: UInt32 = 0) {
@@ -36,19 +41,36 @@ final class VideoEncoder {
         let h = Int32(CVPixelBufferGetHeight(pixelBuffer))
         guard w > 0, h > 0 else { return }
 
-        if session == nil || w != width || h != height {
+        stateLock.lock()
+        let gapNs = (lastEncodeTimeNs > 0 && captureTimestampNs > lastEncodeTimeNs)
+            ? (captureTimestampNs - lastEncodeTimeNs)
+            : 0
+        // Screen was likely locked/paused: rebuild encoder if invalidated and always force an IDR.
+        let shouldRebuild = (session == nil || w != width || h != height || needsSessionRebuild || gapNs > 1_500_000_000)
+        if gapNs > 800_000_000 {
+            forceNextKeyframe = true
+        }
+        lastEncodeTimeNs = captureTimestampNs
+        needsSessionRebuild = false
+        stateLock.unlock()
+
+        if shouldRebuild {
             configureSession(width: w, height: h)
         }
         guard let session else { return }
 
+        stateLock.lock()
+        let sendKey = forceNextKeyframe
+        forceNextKeyframe = false
+        stateLock.unlock()
+
         var frameProps: CFDictionary?
-        if forceNextKeyframe {
-            forceNextKeyframe = false
+        if sendKey {
             frameProps = [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary
         }
 
         var flags: VTEncodeInfoFlags = []
-        // Pass monotonic capture ns through refcon box so receiver measures true latency.
+        // Pass monotonic capture ns + rotation through refcon box so receiver stays accurate.
         let tsBox = Unmanaged.passRetained(FrameMetaBox(ns: captureTimestampNs, rotationCode: rotationCode)).toOpaque()
         let status = VTCompressionSessionEncodeFrame(
             session,
@@ -60,7 +82,12 @@ final class VideoEncoder {
             infoFlagsOut: &flags
         )
         if status != noErr {
-            Unmanaged<TimestampBox>.fromOpaque(tsBox).release()
+            Unmanaged<FrameMetaBox>.fromOpaque(tsBox).release()
+            // Auto-recover on next frame if iOS invalidated the hardware encoder during lock/sleep.
+            stateLock.lock()
+            needsSessionRebuild = true
+            forceNextKeyframe = true
+            stateLock.unlock()
         }
     }
 
@@ -97,7 +124,16 @@ final class VideoEncoder {
                 tsNs = MirrorProtocol.nowNanoseconds()
                 rotCode = 0
             }
-            guard status == noErr, let outputRefCon, let sampleBuffer else { return }
+            guard status == noErr, let outputRefCon, let sampleBuffer else {
+                if status != noErr, let outputRefCon {
+                    let encoder = Unmanaged<VideoEncoder>.fromOpaque(outputRefCon).takeUnretainedValue()
+                    encoder.stateLock.lock()
+                    encoder.needsSessionRebuild = true
+                    encoder.forceNextKeyframe = true
+                    encoder.stateLock.unlock()
+                }
+                return
+            }
             let encoder = Unmanaged<VideoEncoder>.fromOpaque(outputRefCon).takeUnretainedValue()
             encoder.handleOutput(sampleBuffer: sampleBuffer, timestampNs: tsNs, rotationCode: rotCode)
         }

@@ -96,9 +96,21 @@ final class USBTransport {
         oldConn?.cancel()
 
         conn.stateUpdateHandler = { [weak self] state in
-            if case .ready = state {
-                self?.onClientConnected?()
-                self?.receiveLoop(conn)
+            guard let self else { return }
+            switch state {
+            case .ready:
+                self.onClientConnected?()
+                self.receiveLoop(conn)
+            case .failed, .cancelled:
+                self.stateLock.lock()
+                if self.connection === conn {
+                    self.connection = nil
+                    self.rxBuffer.removeAll(keepingCapacity: false)
+                    self.sendInFlight = 0
+                }
+                self.stateLock.unlock()
+            default:
+                break
             }
         }
         conn.start(queue: queue)

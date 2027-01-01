@@ -5,7 +5,9 @@
 #include <d3d10.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <cwchar>
 
 namespace mirror {
 
@@ -82,23 +84,59 @@ bool D3D11Renderer::Initialize(HWND hwnd, uint32_t width, uint32_t height, std::
         return false;
     }
 
+    anim_start_ns_ = NowNs();
+
     dwrite_factory_->CreateTextFormat(
-        L"Cascadia Mono", nullptr, DWRITE_FONT_WEIGHT_MEDIUM,
+        L"Segoe UI Variable Text", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
         DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-        14.0f, L"en-us", &hud_font_);
+        13.0f, L"en-us", &hud_font_);
     if (!hud_font_) {
         dwrite_factory_->CreateTextFormat(
-            L"Consolas", nullptr, DWRITE_FONT_WEIGHT_MEDIUM,
+            L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-            14.0f, L"en-us", &hud_font_);
+            13.0f, L"en-us", &hud_font_);
+    }
+    dwrite_factory_->CreateTextFormat(
+        L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+        10.5f, L"en-us", &hud_label_font_);
+    dwrite_factory_->CreateTextFormat(
+        L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_BOLD,
+        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+        10.0f, L"en-us", &hud_badge_font_);
+    if (hud_badge_font_) {
+        hud_badge_font_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        hud_badge_font_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    }
+    dwrite_factory_->CreateTextFormat(
+        L"Segoe UI Variable Display", nullptr, DWRITE_FONT_WEIGHT_BOLD,
+        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+        30.0f, L"en-us", &title_font_);
+    if (!title_font_) {
+        dwrite_factory_->CreateTextFormat(
+            L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_BOLD,
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+            30.0f, L"en-us", &title_font_);
+    }
+    if (title_font_) {
+        title_font_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        title_font_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    }
+    dwrite_factory_->CreateTextFormat(
+        L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+        14.0f, L"en-us", &subtitle_font_);
+    if (subtitle_font_) {
+        subtitle_font_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        subtitle_font_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     }
     dwrite_factory_->CreateTextFormat(
         L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
         DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-        24.0f, L"en-us", &title_font_);
-    if (title_font_) {
-        title_font_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        title_font_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        11.5f, L"en-us", &key_font_);
+    if (key_font_) {
+        key_font_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        key_font_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     }
 
     if (!CreateSwapChain(hwnd, backbuffer_w_, backbuffer_h_, out_error)) {
@@ -113,9 +151,17 @@ void D3D11Renderer::Shutdown() {
     hud_border_brush_.Reset();
     hud_text_brush_.Reset();
     hud_accent_brush_.Reset();
+    hud_warn_brush_.Reset();
+    hud_cyan_brush_.Reset();
     hud_dim_brush_.Reset();
+    hud_card_brush_.Reset();
+    hud_key_brush_.Reset();
     hud_font_.Reset();
+    hud_label_font_.Reset();
+    hud_badge_font_.Reset();
     title_font_.Reset();
+    subtitle_font_.Reset();
+    key_font_.Reset();
     dwrite_factory_.Reset();
     d2d_factory_.Reset();
 
@@ -199,7 +245,11 @@ bool D3D11Renderer::CreateRenderTarget() {
     hud_border_brush_.Reset();
     hud_text_brush_.Reset();
     hud_accent_brush_.Reset();
+    hud_warn_brush_.Reset();
+    hud_cyan_brush_.Reset();
     hud_dim_brush_.Reset();
+    hud_card_brush_.Reset();
+    hud_key_brush_.Reset();
 
     ComPtr<ID3D11Texture2D> backbuf;
     if (FAILED(swapchain_->GetBuffer(0, IID_PPV_ARGS(&backbuf)))) {
@@ -215,11 +265,15 @@ bool D3D11Renderer::CreateRenderTarget() {
             D2D1_RENDER_TARGET_TYPE_DEFAULT,
             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
         if (SUCCEEDED(d2d_factory_->CreateDxgiSurfaceRenderTarget(surface.Get(), &props, &d2d_rt_))) {
-            d2d_rt_->CreateSolidColorBrush(D2D1::ColorF(0.04f, 0.05f, 0.08f, 0.80f), &hud_bg_brush_);
-            d2d_rt_->CreateSolidColorBrush(D2D1::ColorF(0.24f, 0.72f, 0.98f, 0.45f), &hud_border_brush_);
-            d2d_rt_->CreateSolidColorBrush(D2D1::ColorF(0.94f, 0.96f, 0.99f, 1.0f), &hud_text_brush_);
-            d2d_rt_->CreateSolidColorBrush(D2D1::ColorF(0.22f, 0.85f, 0.56f, 1.0f), &hud_accent_brush_);
-            d2d_rt_->CreateSolidColorBrush(D2D1::ColorF(0.62f, 0.67f, 0.74f, 1.0f), &hud_dim_brush_);
+            d2d_rt_->CreateSolidColorBrush(D2D1::ColorF(0.043f, 0.055f, 0.086f, 0.78f), &hud_bg_brush_);
+            d2d_rt_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.13f), &hud_border_brush_);
+            d2d_rt_->CreateSolidColorBrush(D2D1::ColorF(0.95f, 0.97f, 1.0f, 1.0f), &hud_text_brush_);
+            d2d_rt_->CreateSolidColorBrush(D2D1::ColorF(0.18f, 0.87f, 0.56f, 1.0f), &hud_accent_brush_);
+            d2d_rt_->CreateSolidColorBrush(D2D1::ColorF(0.98f, 0.72f, 0.24f, 1.0f), &hud_warn_brush_);
+            d2d_rt_->CreateSolidColorBrush(D2D1::ColorF(0.22f, 0.74f, 0.98f, 1.0f), &hud_cyan_brush_);
+            d2d_rt_->CreateSolidColorBrush(D2D1::ColorF(0.58f, 0.65f, 0.75f, 1.0f), &hud_dim_brush_);
+            d2d_rt_->CreateSolidColorBrush(D2D1::ColorF(0.07f, 0.09f, 0.14f, 0.88f), &hud_card_brush_);
+            d2d_rt_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.08f), &hud_key_brush_);
         }
     }
     return true;
@@ -238,7 +292,11 @@ bool D3D11Renderer::Resize(uint32_t width, uint32_t height) {
     hud_border_brush_.Reset();
     hud_text_brush_.Reset();
     hud_accent_brush_.Reset();
+    hud_warn_brush_.Reset();
+    hud_cyan_brush_.Reset();
     hud_dim_brush_.Reset();
+    hud_card_brush_.Reset();
+    hud_key_brush_.Reset();
     context_->Flush();
 
     UINT flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT |
@@ -399,58 +457,204 @@ double D3D11Renderer::Render(ID3D11Texture2D* video_tex, UINT subresource_index,
 void D3D11Renderer::DrawOverlay(const HudStats& stats, bool has_video, bool show_hud) {
     if (!d2d_rt_) return;
 
+    const float w = static_cast<float>(backbuffer_w_);
+    const float h = static_cast<float>(backbuffer_h_);
+    const float cx = w * 0.5f;
+    const float cy = h * 0.5f;
+    const double t_sec = static_cast<double>(NowNs() - anim_start_ns_) / 1e9;
+
     d2d_rt_->BeginDraw();
 
-    if (!has_video && title_font_ && hud_font_) {
-        const float w = static_cast<float>(backbuffer_w_);
-        const float h = static_cast<float>(backbuffer_h_);
-        const std::wstring headline = L"iOS Mirror 4K — Waiting for Stream";
-        D2D1_RECT_F title_rect = D2D1::RectF(40.0f, h * 0.36f, w - 40.0f, h * 0.48f);
-        d2d_rt_->DrawText(headline.c_str(), static_cast<UINT32>(headline.size()),
-                          title_font_.Get(), title_rect, hud_text_brush_.Get());
+    if (!has_video && title_font_ && subtitle_font_) {
+        // Rich obsidian vertical gradient backdrop.
+        D2D1_GRADIENT_STOP bg_stops[2] = {
+            { 0.0f, D2D1::ColorF(0.032f, 0.042f, 0.068f, 1.0f) },
+            { 1.0f, D2D1::ColorF(0.055f, 0.072f, 0.118f, 1.0f) },
+        };
+        ComPtr<ID2D1GradientStopCollection> bg_stop_col;
+        if (SUCCEEDED(d2d_rt_->CreateGradientStopCollection(bg_stops, 2, &bg_stop_col))) {
+            ComPtr<ID2D1LinearGradientBrush> bg_grad;
+            if (SUCCEEDED(d2d_rt_->CreateLinearGradientBrush(
+                    D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, 0), D2D1::Point2F(0, h)),
+                    bg_stop_col.Get(), &bg_grad))) {
+                d2d_rt_->FillRectangle(D2D1::RectF(0, 0, w, h), bg_grad.Get());
+            }
+        }
 
-        const std::wstring sub = Utf8ToWide(
-            stats.mode_label + "\n" +
-            stats.status_text + "\n\n" +
-            "Hotkeys:  F11 Fullscreen   R Rotate   T Always-on-Top   H HUD   K Keyframe   Esc Quit");
-        D2D1_RECT_F sub_rect = D2D1::RectF(60.0f, h * 0.49f, w - 60.0f, h * 0.72f);
-        hud_font_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        d2d_rt_->DrawText(sub.c_str(), static_cast<UINT32>(sub.size()),
-                          hud_font_.Get(), sub_rect, hud_dim_brush_.Get());
-        hud_font_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        // Subtle ambient radial glow behind center device card.
+        const float glow_r = std::min(w, h) * 0.42f;
+        D2D1_GRADIENT_STOP glow_stops[2] = {
+            { 0.0f, D2D1::ColorF(0.14f, 0.55f, 0.96f, 0.14f) },
+            { 1.0f, D2D1::ColorF(0.14f, 0.55f, 0.96f, 0.0f) },
+        };
+        ComPtr<ID2D1GradientStopCollection> glow_col;
+        if (SUCCEEDED(d2d_rt_->CreateGradientStopCollection(glow_stops, 2, &glow_col))) {
+            ComPtr<ID2D1RadialGradientBrush> glow;
+            if (SUCCEEDED(d2d_rt_->CreateRadialGradientBrush(
+                    D2D1::RadialGradientBrushProperties(
+                        D2D1::Point2F(cx, cy - 34.0f), D2D1::Point2F(0, 0), glow_r, glow_r),
+                    glow_col.Get(), &glow))) {
+                d2d_rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy - 34.0f), glow_r, glow_r), glow.Get());
+            }
+        }
+
+        // Minimalist glass iPhone silhouette icon with pulsing ready dot.
+        const float icon_cy = cy - 92.0f;
+        const float phone_w = 54.0f, phone_h = 98.0f;
+        const D2D1_ROUNDED_RECT phone_body = D2D1::RoundedRect(
+            D2D1::RectF(cx - phone_w * 0.5f, icon_cy - phone_h * 0.5f,
+                        cx + phone_w * 0.5f, icon_cy + phone_h * 0.5f),
+            12.0f, 12.0f);
+        d2d_rt_->FillRoundedRectangle(phone_body, hud_card_brush_.Get());
+        d2d_rt_->DrawRoundedRectangle(phone_body, hud_border_brush_.Get(), 1.5f);
+
+        // Dynamic Island notch
+        const D2D1_ROUNDED_RECT island = D2D1::RoundedRect(
+            D2D1::RectF(cx - 11.0f, icon_cy - phone_h * 0.5f + 7.0f,
+                        cx + 11.0f, icon_cy - phone_h * 0.5f + 13.0f),
+            3.0f, 3.0f);
+        d2d_rt_->FillRoundedRectangle(island, hud_dim_brush_.Get());
+
+        // Gentle pulsing cyan ring + dot inside screen
+        const float pulse = 0.5f + 0.5f * static_cast<float>(std::sin(t_sec * 3.0));
+        ComPtr<ID2D1SolidColorBrush> pulse_brush;
+        if (SUCCEEDED(d2d_rt_->CreateSolidColorBrush(
+                D2D1::ColorF(0.22f, 0.74f, 0.98f, 0.18f + 0.25f * pulse), &pulse_brush))) {
+            d2d_rt_->FillEllipse(
+                D2D1::Ellipse(D2D1::Point2F(cx, icon_cy + 4.0f), 10.0f + 5.0f * pulse, 10.0f + 5.0f * pulse),
+                pulse_brush.Get());
+        }
+        d2d_rt_->FillEllipse(
+            D2D1::Ellipse(D2D1::Point2F(cx, icon_cy + 4.0f), 5.0f, 5.0f),
+            stats.connected ? hud_accent_brush_.Get() : hud_cyan_brush_.Get());
+
+        // Title & subtitle
+        const std::wstring headline = L"iOS Mirror 4K";
+        d2d_rt_->DrawText(headline.c_str(), static_cast<UINT32>(headline.size()),
+                          title_font_.Get(),
+                          D2D1::RectF(cx - 320.0f, cy - 22.0f, cx + 320.0f, cy + 20.0f),
+                          hud_text_brush_.Get());
+
+        const std::wstring mode_w = Utf8ToWide(stats.mode_label);
+        const D2D1_ROUNDED_RECT mode_pill = D2D1::RoundedRect(
+            D2D1::RectF(cx - 108.0f, cy + 26.0f, cx + 108.0f, cy + 52.0f), 13.0f, 13.0f);
+        d2d_rt_->FillRoundedRectangle(mode_pill, hud_key_brush_.Get());
+        d2d_rt_->DrawRoundedRectangle(mode_pill, hud_border_brush_.Get(), 1.0f);
+        if (hud_badge_font_) {
+            d2d_rt_->DrawText(mode_w.c_str(), static_cast<UINT32>(mode_w.size()),
+                              hud_badge_font_.Get(),
+                              D2D1::RectF(cx - 104.0f, cy + 26.0f, cx + 104.0f, cy + 52.0f),
+                              hud_cyan_brush_.Get());
+        }
+
+        const std::wstring status_w = Utf8ToWide(stats.status_text);
+        d2d_rt_->DrawText(status_w.c_str(), static_cast<UINT32>(status_w.size()),
+                          subtitle_font_.Get(),
+                          D2D1::RectF(cx - 360.0f, cy + 62.0f, cx + 360.0f, cy + 102.0f),
+                          hud_dim_brush_.Get());
+
+        // Minimal bottom shortcut dock
+        if (key_font_) {
+            const struct { const wchar_t* label; float w; } chips[] = {
+                { L"F11  Fullscreen", 118.0f },
+                { L"R  Rotate", 86.0f },
+                { L"H  HUD", 72.0f },
+                { L"T  On Top", 86.0f },
+                { L"K  Sync", 72.0f },
+                { L"Esc  Quit", 82.0f },
+            };
+            float total_w = 0.0f;
+            for (const auto& c : chips) total_w += c.w + 8.0f;
+            total_w -= 8.0f;
+            float x = cx - total_w * 0.5f;
+            const float y = h - 54.0f;
+            for (const auto& c : chips) {
+                const D2D1_ROUNDED_RECT chip = D2D1::RoundedRect(
+                    D2D1::RectF(x, y, x + c.w, y + 28.0f), 7.0f, 7.0f);
+                d2d_rt_->FillRoundedRectangle(chip, hud_key_brush_.Get());
+                d2d_rt_->DrawRoundedRectangle(chip, hud_border_brush_.Get(), 0.75f);
+                d2d_rt_->DrawText(c.label, static_cast<UINT32>(wcslen(c.label)),
+                                  key_font_.Get(),
+                                  D2D1::RectF(x, y, x + c.w, y + 28.0f),
+                                  hud_dim_brush_.Get());
+                x += c.w + 8.0f;
+            }
+        }
     }
 
-    if (show_hud && hud_font_) {
-        char buf[512];
-        std::snprintf(
-            buf, sizeof(buf),
-            "MODE     %s  [%s]\n"
-            "VIDEO    %ux%u  %s  (%s%s)  ROT %d%s\n"
-            "FPS      %.1f   BITRATE  %.1f Mbps\n"
-            "LATENCY  dec %.2f ms | ren %.2f ms | rtt %.2f ms\n"
-            "FRAMES   %llu ok | %llu drop",
-            stats.mode_label.c_str(),
-            stats.connected ? "LIVE" : "IDLE",
-            stats.width, stats.height,
-            stats.codec_name.empty() ? "-" : stats.codec_name.c_str(),
-            stats.hardware_decode ? "HW" : "SW",
-            stats.zero_copy ? "/0-copy" : "",
-            stats.rotation_deg,
-            stats.rotation_manual ? "M" : "A",
-            stats.fps, stats.bitrate_mbps,
-            stats.decode_ms, stats.render_ms, stats.rtt_ms,
-            static_cast<unsigned long long>(stats.frames_rendered),
-            static_cast<unsigned long long>(stats.frames_dropped));
+    if (show_hud && hud_font_ && hud_label_font_ && hud_badge_font_) {
+        // Floating macOS/visionOS-style glass HUD card
+        const float px = 16.0f, py = 16.0f;
+        const float card_w = 486.0f, card_h = 66.0f;
+        const D2D1_ROUNDED_RECT card = D2D1::RoundedRect(
+            D2D1::RectF(px, py, px + card_w, py + card_h), 12.0f, 12.0f);
+        d2d_rt_->FillRoundedRectangle(card, hud_bg_brush_.Get());
+        d2d_rt_->DrawRoundedRectangle(card, hud_border_brush_.Get(), 1.0f);
 
-        const std::wstring text = Utf8ToWide(buf);
-        const D2D1_ROUNDED_RECT box = D2D1::RoundedRect(
-            D2D1::RectF(14.0f, 14.0f, 520.0f, 128.0f), 8.0f, 8.0f);
-        d2d_rt_->FillRoundedRectangle(box, hud_bg_brush_.Get());
-        d2d_rt_->DrawRoundedRectangle(box, hud_border_brush_.Get(), 1.25f);
-        d2d_rt_->DrawText(text.c_str(), static_cast<UINT32>(text.size()),
-                          hud_font_.Get(),
-                          D2D1::RectF(26.0f, 24.0f, 510.0f, 120.0f),
-                          hud_text_brush_.Get());
+        // Status dot + LIVE / IDLE badge
+        auto* dot_brush = stats.connected ? hud_accent_brush_.Get() : hud_dim_brush_.Get();
+        d2d_rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(px + 18.0f, py + 18.0f), 4.0f, 4.0f), dot_brush);
+        const std::wstring badge = stats.connected ? L"LIVE" : L"IDLE";
+        d2d_rt_->DrawText(badge.c_str(), static_cast<UINT32>(badge.size()),
+                          hud_badge_font_.Get(),
+                          D2D1::RectF(px + 22.0f, py + 10.0f, px + 60.0f, py + 26.0f),
+                          dot_brush);
+
+        // Top row stream summary
+        char top_buf[160];
+        std::snprintf(top_buf, sizeof(top_buf),
+                      "%ux%u  ·  %s %s%s  ·  %d° %s  ·  %llu drop",
+                      stats.width, stats.height,
+                      stats.codec_name.empty() ? "-" : stats.codec_name.c_str(),
+                      stats.hardware_decode ? "HW" : "SW",
+                      stats.zero_copy ? " 0-copy" : "",
+                      stats.rotation_deg,
+                      stats.rotation_manual ? "MAN" : "AUTO",
+                      static_cast<unsigned long long>(stats.frames_dropped));
+        const std::wstring top_w = Utf8ToWide(top_buf);
+        d2d_rt_->DrawText(top_w.c_str(), static_cast<UINT32>(top_w.size()),
+                          hud_label_font_.Get(),
+                          D2D1::RectF(px + 66.0f, py + 11.0f, px + card_w - 14.0f, py + 27.0f),
+                          hud_dim_brush_.Get());
+
+        // Hairline divider
+        d2d_rt_->DrawLine(D2D1::Point2F(px + 14.0f, py + 31.0f),
+                          D2D1::Point2F(px + card_w - 14.0f, py + 31.0f),
+                          hud_border_brush_.Get(), 0.75f);
+
+        // Bottom metric columns
+        struct Metric { const wchar_t* label; std::wstring val; ID2D1SolidColorBrush* color; };
+        wchar_t fps_s[32], mbps_s[32], dec_s[32], ren_s[32], rtt_s[32];
+        std::swprintf(fps_s, 32, L"%.1f fps", stats.fps);
+        std::swprintf(mbps_s, 32, L"%.1f Mbps", stats.bitrate_mbps);
+        std::swprintf(dec_s, 32, L"%.2f ms", stats.decode_ms);
+        std::swprintf(ren_s, 32, L"%.2f ms", stats.render_ms);
+        std::swprintf(rtt_s, 32, L"%.2f ms", stats.rtt_ms);
+
+        auto* rtt_color = (stats.rtt_ms <= 5.0) ? hud_accent_brush_.Get()
+                        : (stats.rtt_ms <= 15.0) ? hud_warn_brush_.Get()
+                        : hud_text_brush_.Get();
+
+        const Metric metrics[] = {
+            { L"FPS",     fps_s,  hud_text_brush_.Get() },
+            { L"BITRATE", mbps_s, hud_cyan_brush_.Get() },
+            { L"DECODE",  dec_s,  hud_accent_brush_.Get() },
+            { L"RENDER",  ren_s,  hud_text_brush_.Get() },
+            { L"USB RTT", rtt_s,  rtt_color },
+        };
+
+        const float col_w = (card_w - 28.0f) / 5.0f;
+        for (int i = 0; i < 5; ++i) {
+            const float cx_l = px + 14.0f + i * col_w;
+            d2d_rt_->DrawText(metrics[i].label, static_cast<UINT32>(wcslen(metrics[i].label)),
+                              hud_label_font_.Get(),
+                              D2D1::RectF(cx_l, py + 35.0f, cx_l + col_w, py + 48.0f),
+                              hud_dim_brush_.Get());
+            d2d_rt_->DrawText(metrics[i].val.c_str(), static_cast<UINT32>(metrics[i].val.size()),
+                              hud_font_.Get(),
+                              D2D1::RectF(cx_l, py + 46.0f, cx_l + col_w, py + 63.0f),
+                              metrics[i].color);
+        }
     }
 
     d2d_rt_->EndDraw();

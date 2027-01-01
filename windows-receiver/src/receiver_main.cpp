@@ -22,7 +22,7 @@ using Microsoft::WRL::ComPtr;
 namespace mirror {
 
 struct AppConfig {
-    bool usbmux_mode = false;
+    bool usbmux_mode = true;  // Default to wired USB iPhone mode on double-click
     uint16_t port = kDefaultPort;
     int duration_sec = 0;  // 0 = run until user closes window
     bool show_hud = true;
@@ -178,6 +178,7 @@ public:
         if (net_thread.joinable()) {
             net_thread.join();
         }
+        SetThreadExecutionState(ES_CONTINUOUS);
         audio_.Stop();
 
         {
@@ -227,6 +228,8 @@ private:
         wc.style = CS_HREDRAW | CS_VREDRAW;
         wc.lpfnWndProc = &ReceiverApp::StaticWndProc;
         wc.hInstance = hinst;
+        wc.hIcon = LoadIconW(hinst, MAKEINTRESOURCEW(101));
+        wc.hIconSm = wc.hIcon;
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
         wc.lpszClassName = L"IosMirror4KWindow";
@@ -450,7 +453,12 @@ private:
         uint64_t window_bytes = 0;
         uint64_t window_frames = 0;
         uint64_t last_ping_ns = 0;
+        uint64_t last_video_ns = NowNs();
+        uint64_t last_auto_idr_ns = 0;
         std::mutex send_mutex;
+
+        // Keep Windows PC display awake while actively mirroring.
+        SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
 
         while (!shared_.quit.load()) {
             const uint64_t now = NowNs();
@@ -458,6 +466,13 @@ private:
                 std::lock_guard<std::mutex> sl(send_mutex);
                 SendPacket(s, PacketType::Ping, 0, &now, sizeof(now));
                 last_ping_ns = now;
+            }
+            if ((now - last_video_ns) >= 1'500'000'000ull &&
+                (now - last_auto_idr_ns) >= 1'000'000'000ull) {
+                // Phone screen likely locked/woke up: ask for a fresh IDR keyframe automatically.
+                std::lock_guard<std::mutex> sl(send_mutex);
+                SendPacket(s, PacketType::RequestKeyframe, 0, nullptr, 0);
+                last_auto_idr_ns = now;
             }
             if (shared_.request_keyframe.exchange(false)) {
                 std::lock_guard<std::mutex> sl(send_mutex);
@@ -496,6 +511,7 @@ private:
                 std::lock_guard<std::mutex> sl(send_mutex);
                 SendPacket(s, PacketType::RequestKeyframe, 0, nullptr, 0);
             } else if (type == PacketType::Video && payload.size() > sizeof(uint64_t)) {
+                last_video_ns = NowNs();
                 uint64_t sender_ts_ns = 0;
                 std::memcpy(&sender_ts_ns, payload.data(), sizeof(sender_ts_ns));
                 const uint8_t* frame_data = payload.data() + sizeof(uint64_t);
@@ -590,6 +606,7 @@ private:
             }
         }
 
+        SetThreadExecutionState(ES_CONTINUOUS);
         audio_.Stop();
         decoder.Shutdown();
         {
