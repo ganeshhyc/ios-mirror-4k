@@ -30,6 +30,7 @@ jobs:
       - name: Build unsigned iOS app + ReplayKit extension
         working-directory: ios-sender
         run: |
+          set -o pipefail
           xcodebuild \
             -project IosMirror4K.xcodeproj \
             -scheme IosMirrorApp \
@@ -39,7 +40,11 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            clean build
+            clean build 2>&1 | tee xcodebuild.log || {
+              echo "=== COMPILER ERRORS ==="
+              grep -n "error:" xcodebuild.log || tail -n 80 xcodebuild.log
+              exit 1
+            }
 
       - name: Package unsigned IPA
         working-directory: ios-sender

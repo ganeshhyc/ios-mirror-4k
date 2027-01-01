@@ -80,10 +80,10 @@ final class VideoEncoder {
         self.height = height
 
         let codecType: CMVideoCodecType = (codec == .hevc) ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264
-        let encoderSpec: [CFString: Any] = [
-            kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: true,
-            kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: false,
-        ]
+        var encoderSpec: [CFString: Any] = [:]
+        if #available(iOS 17.4, *) {
+            encoderSpec[kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder] = true
+        }
 
         var newSession: VTCompressionSession?
         let callback: VTCompressionOutputCallback = { outputRefCon, sourceRefCon, status, _, sampleBuffer in
@@ -170,8 +170,8 @@ final class VideoEncoder {
             offset += nalHeaderLen
             guard naluLen > 0, offset + naluLen <= totalLength else { break }
             annexB.append(Self.startCode)
-            annexB.append(UnsafeBufferPointer(start: UnsafeRawPointer(base + offset).assumingMemoryBound(to: UInt8.self),
-                                              count: naluLen))
+            let naluPtr = UnsafeRawPointer(base + offset).assumingMemoryBound(to: UInt8.self)
+            annexB.append(naluPtr, count: naluLen)
             offset += naluLen
         }
 
