@@ -16,7 +16,10 @@ struct BroadcastPicker: UIViewRepresentable {
 
 struct ContentView: View {
     @State private var settings = MirrorSettings.load()
-    private let extensionBundleID = "com.iosmirror.app.BroadcastExtension"
+    private var extensionBundleID: String {
+        let appID = Bundle.main.bundleIdentifier ?? "com.iosmirror.app"
+        return "\(appID).BroadcastExtension"
+    }
 
     var body: some View {
         NavigationView {

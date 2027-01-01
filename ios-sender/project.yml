@@ -22,8 +22,6 @@ targets:
           - "Info.plist"
           - "*.entitlements"
       - path: Shared
-    info:
-      path: App/Info.plist
     entitlements:
       path: App/IosMirrorApp.entitlements
     settings:
@@ -45,8 +43,6 @@ targets:
           - "Info.plist"
           - "*.entitlements"
       - path: Shared
-    info:
-      path: BroadcastExtension/Info.plist
     entitlements:
       path: BroadcastExtension/BroadcastExtension.entitlements
     settings:

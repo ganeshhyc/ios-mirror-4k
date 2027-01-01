@@ -46,13 +46,20 @@ jobs:
               exit 1
             }
 
-      - name: Package unsigned IPA
+      - name: Verify extension Info.plist and package unsigned IPA
         working-directory: ios-sender
         run: |
           set -euo pipefail
           APP_PATH="build/Build/Products/Release-iphoneos/IosMirrorApp.app"
+          EXT_PLIST="$APP_PATH/PlugIns/BroadcastExtension.appex/Info.plist"
           test -d "$APP_PATH"
-          test -d "$APP_PATH/PlugIns/BroadcastExtension.appex"
+          test -f "$EXT_PLIST"
+          echo "=== BroadcastExtension Info.plist ==="
+          plutil -p "$EXT_PLIST"
+          EXT_POINT=$(/usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "$EXT_PLIST")
+          test "$EXT_POINT" = "com.apple.broadcast-services-upload"
+          PROC_MODE=$(/usr/libexec/PlistBuddy -c "Print :NSExtension:RPBroadcastProcessMode" "$EXT_PLIST")
+          test "$PROC_MODE" = "RPBroadcastProcessModeSampleBuffer"
           rm -rf ipa_stage IosMirror4K-unsigned.ipa
           mkdir -p ipa_stage/Payload
           cp -R "$APP_PATH" ipa_stage/Payload/
